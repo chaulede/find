@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Little Chinese Explorer - Multi-device Edition</title>
+    <style>
+        body { margin: 0; background: #2c3e50; display: flex; justify-content: center; align-items: center; height: 100vh; font-family: 'Segoe UI', sans-serif; overflow: hidden; touch-action: none; }
+        #game-container { position: relative; border: 2px solid #fff; border-radius: 10px; overflow: hidden; background: #8dc63f; max-width: 100vw; max-height: 100vh; }
+        canvas { display: block; image-rendering: pixelated; max-width: 100%; max-height: 100%; object-fit: contain; }
+        #ui { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.7); color: white; padding: 8px 15px; border-radius: 5px; pointer-events: none; font-size: 16px; border: 1px solid #555; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="1024" height="576"></canvas>
+    <div id="ui">Progress: <span id="score">0</span> / 11</div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+
+// 1. 资源加载
+const imgBg = new Image(); imgBg.src = 'classroom_background.png';
+const imgPlayer = new Image(); imgPlayer.src = 'player_spritesheet.png';
+const imgItems = new Image(); imgItems.src = 'new_items_spritesheet.png';
+
+let bgLoaded = false;
+imgBg.onload = () => { bgLoaded = true; };
+
+// 2. 核心数据
+const toyData = [
+    { name: '飞机', r: 0, c: 0 }, { name: '火车', r: 0, c: 1 }, { name: '小狗', r: 0, c: 2 },
+    { name: '小猫', r: 1, c: 0 }, { name: '恐龙', r: 1, c: 1 }, { name: '库鲁米', r: 1, c: 2 },
+    { name: 'Hello Kitty', r: 2, c: 0 }, { name: '尺子', r: 2, c: 1 }, { name: '橡皮', r: 2, c: 2 },
+    { name: '铅笔', r: 3, c: 0 }, { name: '马克笔', r: 3, c: 1 }
+];
+
+let toys = [], gameState = 'playing', currentToy = null, score = 0;
+const player = { x: 512, y: 450, w: 45, h: 60, speed: 5, frameY: 0, moving: false, targetX: null, targetY: null };
+
+// 3. 语音功能
+function speak(text) {
+    window.speechSynthesis.cancel();
+    const msg = new SpeechSynthesisUtterance(text);
+    msg.lang = 'zh-CN';
+    msg.rate = 0.9;
+    window.speechSynthesis.speak(msg);
+}
+
+// 4. 重置/初始化
+function resetGame() {
+    score = 0; scoreEl.innerText = score; gameState = 'playing';
+    player.targetX = null; player.targetY = null;
+    const itemW = imgItems.width / 3, itemH = imgItems.height / 4;
+    let positions = [];
+    for(let r=0; r<3; r++) for(let c=0; c<4; c++) positions.push({ x: 120 + c * 180 + Math.random()*50, y: 180 + r * 90 + Math.random()*30 });
+    positions.sort(() => Math.random() - 0.5);
+    toys = toyData.map((t, i) => ({ ...t, x: positions[i].x, y: positions[i].y, found: false, sX: t.c * itemW, sY: t.r * itemH, sW: itemW/2, sH: itemH }));
+}
+imgItems.onload = resetGame;
+
+// 5. 控制逻辑 (键盘 + 触摸/点击)
+const keys = {};
+window.addEventListener('keydown', e => { 
+    keys[e.key.toLowerCase()] = true;
+    handleInteraction();
+});
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+// 触摸/点击移动逻辑
+function handleInput(e) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    
+    player.targetX = (clientX - rect.left) * scaleX;
+    player.targetY = (clientY - rect.top) * scaleY;
+    handleInteraction();
+}
+
+function handleInteraction() {
+    if (gameState === 'learning') gameState = 'playing';
+    else if (gameState === 'success') resetGame();
+}
+
+canvas.addEventListener('mousedown', handleInput);
+canvas.addEventListener('touchstart', (e) => { e.preventDefault(); handleInput(e); }, {passive: false});
+
+// 6. 更新逻辑
+function update() {
+    if (gameState !== 'playing') return;
+
+    let oldX = player.x, oldY = player.y;
+
+    // 键盘移动
+    if (keys['w'] || keys['arrowup']) { player.y -= player.speed; player.frameY = 1; }
+    else if (keys['s'] || keys['arrowdown']) { player.y += player.speed; player.frameY = 0; }
+    else if (keys['a'] || keys['arrowleft']) { player.x -= player.speed; player.frameY = 2; }
+    else if (keys['d'] || keys['arrowright']) { player.x += player.speed; player.frameY = 3; }
+    // 自动寻路移动 (触摸/点击)
+    else if (player.targetX !== null) {
+        const dx = player.targetX - (player.x + player.w/2);
+        const dy = player.targetY - (player.y + player.h/2);
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        if (dist > 5) {
+            player.x += (dx/dist) * player.speed;
+            player.y += (dy/dist) * player.speed;
+            if (Math.abs(dx) > Math.abs(dy)) player.frameY = dx > 0 ? 3 : 2;
+            else player.frameY = dy > 0 ? 0 : 1;
+        } else {
+            player.targetX = null;
+        }
+    }
+
+    player.moving = (oldX !== player.x || oldY !== player.y);
+    player.x = Math.max(50, Math.min(canvas.width - 100, player.x));
+    player.y = Math.max(180, Math.min(canvas.height - 100, player.y));
+
+    toys.forEach(toy => {
+        if (!toy.found && Math.abs(player.x + player.w/2 - (toy.x + 30)) < 40 && Math.abs(player.y + player.h/2 - (toy.y + 30)) < 40) {
+            toy.found = true; score++; scoreEl.innerText = score;
+            currentToy = toy; gameState = 'learning';
+            player.targetX = null;
+            speak(toy.name);
+            if (score === 11) gameState = 'success';
+        }
+    });
+}
+
+// 7. 渲染逻辑
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (bgLoaded) ctx.drawImage(imgBg, 0, 0, canvas.width, canvas.height);
+    
+    if (imgItems.complete) {
+        toys.forEach(toy => { if (!toy.found) ctx.drawImage(imgItems, toy.sX, toy.sY, toy.sW, toy.sH, toy.x, toy.y, 60, 60); });
+    }
+
+    if (imgPlayer.complete) {
+        const sw = imgPlayer.width / 8, sh = imgPlayer.height / 4;
+        let anim = player.moving ? Math.floor(Date.now()/120) % 8 : 0;
+        ctx.drawImage(imgPlayer, anim * sw, player.frameY * sh, sw, sh, player.x, player.y, player.w, player.h);
+    }
+
+    if (gameState === 'learning' && currentToy) {
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(imgItems, currentToy.sX + currentToy.sW, currentToy.sY, currentToy.sW, currentToy.sH, 362, 80, 300, 300);
+        ctx.fillStyle = 'white'; ctx.font = 'bold 60px "Microsoft YaHei"'; ctx.textAlign = 'center';
+        ctx.fillText(currentToy.name, canvas.width/2, 450);
+        ctx.font = '24px Arial'; ctx.fillText('Tap or press any key to continue...', canvas.width/2, 510);
+    }
+
+    if (gameState === 'success') {
+        ctx.fillStyle = 'rgba(0,0,0,0.9)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const s = 1 + Math.sin(Date.now()/200)*0.1;
+        ctx.font = `${100*s}px Arial`; ctx.textAlign = 'center'; ctx.fillText("✌️", canvas.width/2, 200);
+        ctx.fillStyle = '#f1c40f'; ctx.font = 'bold 80px Arial'; ctx.fillText("VICTORY!", canvas.width/2, 320);
+        ctx.fillStyle = 'white'; ctx.font = '24px Arial'; ctx.fillText("Well done! Tap to play again.", canvas.width/2, 400);
+    }
+    requestAnimationFrame(draw);
+}
+
+setInterval(update, 1000/60);
+draw();
+</script>
+</body>
+</html>
